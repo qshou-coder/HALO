@@ -43,3 +43,10 @@ checkpoints/
 
 # Misc
 evaluation/lmms-eval/
+report.md
+plan.md
+
+# txt files
+local_git_sha.txt
+upstream_60b080414e26654e28f4915f69b6764617b3271d_diff.patch
+upstream_git_info.txt

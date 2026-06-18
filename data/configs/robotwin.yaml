@@ -15,7 +15,6 @@ RoboTwin:
   img_aug: true
   use_subtask: false
   use_goal_image: false
-  test_mm_act: false
   num_used_data:
   - -1
   weight: 4

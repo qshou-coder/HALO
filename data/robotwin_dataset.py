@@ -40,7 +40,7 @@ class HDF5IterableDataset(DistributedIterableDataset):
         self, dataset_name, transform, vit_transform, tokenizer, data_dir_list, num_used_data,
         img_aug, use_subtask=False, use_goal_image=False,
         local_rank=0, world_size=1, num_workers=8, data_status=None,
-        shuffle_lines=False, shuffle_seed=0,
+        shuffle_lines=False, shuffle_seed=0, chunk_size=16,
     ):
         """
         data_dir_list: list of directories containing .hdf5 files
@@ -55,7 +55,7 @@ class HDF5IterableDataset(DistributedIterableDataset):
         self.use_subtask = use_subtask
         self.use_goal_image = use_goal_image
 
-        self.CHUNK_SIZE = 16
+        self.CHUNK_SIZE = chunk_size
         self.IMG_HISORY_SIZE = 3
 
         self.data_paths = self._get_hdf5_files_from_dirs(data_dir_list, num_used_data)
@@ -147,48 +147,50 @@ class HDF5IterableDataset(DistributedIterableDataset):
                 if isinstance(instruction, list):
                     instruction = np.random.choice(instruction)
 
-                # ---- fps & current time ----
-                fps = subtask_dict.get("fps", 10)
-                current_time_sec = step_id / fps
-
-                # ---- Check whether reasoning exists / is valid ----
-                reasoning_data = subtask_dict.get("reasoning")
-                if not reasoning_data:
-                    print(f"[SKIP] No reasoning data: {file_path}")
+                # ---- Load frame-level annotation ----
+                frame_annotations = subtask_dict.get("frame_annotations")
+                if not frame_annotations:
+                    print(f"[SKIP] Missing frame annotations: {file_path}")
                     return False, None
 
-                # ---- Keep original keys; only use float for sorting/comparison to avoid str(float) precision pitfalls ----
-                reason_keys = sorted(reasoning_data.keys(), key=lambda t: float(t))
-                reason_times_float = [float(t) for t in reason_keys]
-
-                if len(reason_keys) == 0:
-                    print(f"[SKIP] Empty reasoning keys: {file_path}")
+                frame_items = sorted(
+                    frame_annotations,
+                    key=lambda item: int(item.get("frame_id", 0)),
+                )
+                if len(frame_items) == 0:
+                    print(f"[SKIP] Empty frame annotations: {file_path}")
                     return False, None
 
-                # ---- Find the index of the current subtask ----
-                current_subtask_idx = 0
-                for idx, t in enumerate(reason_times_float):
-                    if t <= current_time_sec:
-                        current_subtask_idx = idx
+                current_frame_data = frame_items[0]
+                for item in frame_items:
+                    if int(item.get("frame_id", 0)) <= step_id:
+                        current_frame_data = item
                     else:
                         break
 
                 # ---- Build thought ----
                 thought = ""
                 if self.use_subtask:
-                    # Look up by original key; do not convert float->str
-                    matched_key = reason_keys[current_subtask_idx]
-                    reason_data = reasoning_data[matched_key]
-
-                    plan = "\n".join(reason_data.get("plan", []))
-                    subtask = reason_data.get("subtask", "")
-                    left_primitives = f["Primitives"]["left"]["text"][step_id]
-                    right_primitives = f["Primitives"]["right"]["text"][step_id]
+                    plan_items = current_frame_data.get("plan", [])
+                    if isinstance(plan_items, str):
+                        plan_items = [plan_items]
+                    plan = "\n".join(item for item in plan_items if item)
+                    subtask = current_frame_data.get("subtask", "")
+                    if "Primitives" in f:
+                        left_primitives = f["Primitives"]["left"]["text"][step_id]
+                        right_primitives = f["Primitives"]["right"]["text"][step_id]
+                        if isinstance(left_primitives, bytes):
+                            left_primitives = left_primitives.decode("utf-8")
+                        if isinstance(right_primitives, bytes):
+                            right_primitives = right_primitives.decode("utf-8")
+                    else:
+                        movement_text = current_frame_data.get("movement", "")
+                        left_primitives = movement_text
+                        right_primitives = movement_text
                     movement = f"[LEFT]: {left_primitives}\n[RIGHT]: {right_primitives}\n"
 
                     thought = (
                         f"\n"
-                        f"<|plan|>\n{plan}\n<|\\ plan|>\n\n"
                         f"<|subtask|>\n{subtask}\n<|\\ subtask|>\n\n"
                         f"<|movement|>\n{movement}\n<|\\ movement|>\n\n"
                     )
@@ -196,12 +198,10 @@ class HDF5IterableDataset(DistributedIterableDataset):
                 # ---- Compute goal frame idx ----
                 goal_frame_idx = None
                 if self.use_goal_image:
-                    if current_subtask_idx < len(reason_keys) - 1:
-                        next_key = reason_keys[current_subtask_idx + 1]
-                        next_ts = float(next_key)   # Only used for numeric comparison; do not convert back to str
-                        goal_frame_idx = int(next_ts * fps) - 1
-                    else:
-                        goal_frame_idx = num_steps - 1
+                    if "goal_frame_idx" not in current_frame_data:
+                        print(f"[SKIP] Missing goal_frame_idx: {file_path}")
+                        return False, None
+                    goal_frame_idx = int(current_frame_data["goal_frame_idx"])
                     goal_frame_idx = max(0, min(goal_frame_idx, num_steps - 1))
 
                 # ---- state & action ----

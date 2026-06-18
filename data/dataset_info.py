@@ -45,7 +45,10 @@ DATASET_INFO = {
     'RoboTwin':{
         'robotwin_data':{
             'data_dir': '${HALO_DATA_DIR}/unlabeled_robotwin_data',
-        }
+        },
+        'robotwin_recaptioned_halo':{
+            'data_dir': '/root/workspace/shouqx@xiaopeng.com/dataset/Robotwin_Recaptioned/RoboTwin2.0_HALO',
+        },
     },
     'real_traj':{
         'real_traj_data':{
